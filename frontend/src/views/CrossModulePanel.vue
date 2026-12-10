@@ -26,26 +26,84 @@
       </article>
     </div>
 
-    <!-- 1. 杆塔归属区段 -->
+    <!-- 1. 杆塔归属检索（按塔号筛选，不再渲染杆塔×区段全量笛卡尔积） -->
     <details open class="flow-section">
-      <summary>杆塔 → 区段 归属关联</summary>
-      <table class="data-table">
-        <thead>
-          <tr><th>杆塔编号</th><th>归属区段</th><th>编号前缀匹配</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="link in data.poleSegmentLinks" :key="link.poleId + link.segmentId">
-            <td>{{ link.poleId }}</td>
-            <td>{{ link.segmentId }}</td>
-            <td>{{ link.sameNumberFragment ? '匹配' : '不匹配' }}</td>
-          </tr>
-          <tr v-if="!data.poleSegmentLinks.length"><td colspan="3" class="empty-state">暂无关联数据</td></tr>
-        </tbody>
-      </table>
+      <summary>杆塔 → 区段/标桩 归属检索</summary>
+      <div class="affiliation-toolbar">
+        <form class="filter-bar" @submit.prevent>
+          <label class="filter-item">
+            <span>杆塔编号</span>
+            <input
+              v-model="poleKeyword"
+              list="pole-options"
+              data-testid="pole-filter"
+              placeholder="按塔号筛选，如 FT120-T"
+            />
+            <datalist id="pole-options">
+              <option v-for="poleId in poleOptions" :key="poleId" :value="poleId" />
+            </datalist>
+          </label>
+          <button class="btn" type="button" data-testid="pole-query" @click="applyPoleFilter">查询</button>
+          <button class="btn ghost" type="button" data-testid="pole-reset" @click="resetPoleFilter">重置条件</button>
+          <span class="page-desc">
+            归属登记 {{ affiliationTotal }} 笔，当前命中 {{ affiliationResult.candidates.length }} 个候选，
+            其中有效 {{ affiliationResult.validCandidates.length }} 个
+          </span>
+        </form>
+        <p v-if="actionMessage" class="action-message" :class="actionOk ? 'ok-text' : 'error-text'" data-testid="affiliation-action-message">
+          {{ actionMessage }}
+        </p>
+        <table class="data-table" data-testid="affiliation-table">
+          <thead>
+            <tr>
+              <th>杆塔编号</th><th>候选区段</th><th>标桩编号</th><th>归属状态</th><th>区段状态</th><th>是否有效</th><th>来源登记</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="candidate in affiliationResult.candidates"
+              :key="String(candidate.affiliationRow.id)"
+              :data-testid="`affiliation-row-${candidate.poleId}-${candidate.segmentId}`"
+              :class="{ 'invalid-row': !candidate.valid }"
+            >
+              <td>{{ candidate.poleId }}</td>
+              <td>{{ candidate.segmentId }}</td>
+              <td>{{ candidate.markerId }}</td>
+              <td>{{ candidate.affiliationRow.status }}</td>
+              <td>{{ candidate.segmentActive ? '有效' : '已撤回' }}</td>
+              <td :class="candidate.valid ? 'ok-text' : 'error-text'">
+                {{ candidate.valid ? '有效候选' : `失效：${candidate.invalidReason}` }}
+              </td>
+              <td>{{ candidate.affiliationRow['登记编号'] ?? candidate.affiliationRow.id }}</td>
+              <td class="row-actions">
+                <button
+                  class="link"
+                  type="button"
+                  :data-testid="`create-review-${candidate.affiliationRow.id}`"
+                  @click="createTodo(candidate)"
+                >
+                  生成位置复核待办
+                </button>
+                <RouterLink
+                  class="link"
+                  :to="`/posted?pole=${encodeURIComponent(candidate.poleId)}&segment=${encodeURIComponent(candidate.segmentId)}&marker=${encodeURIComponent(candidate.markerId)}`"
+                >
+                  打开标识标记工作台
+                </RouterLink>
+              </td>
+            </tr>
+            <tr v-if="!affiliationResult.candidates.length">
+              <td colspan="8" class="empty-state">
+                {{ poleKeyword ? `没有查到杆塔「${poleKeyword}」的归属记录` : '输入杆塔编号后查询归属候选' }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </details>
 
     <!-- 2. 衰减异常触发故障 -->
-    <details open class="flow-section">
+    <details class="flow-section">
       <summary>光时域测试 → 故障定位 衰减异常检测</summary>
       <table class="data-table">
         <thead>
@@ -64,7 +122,7 @@
     </details>
 
     <!-- 3. 故障-抢修链 -->
-    <details open class="flow-section">
+    <details class="flow-section">
       <summary>故障定位 → 抢修记录 抢修链</summary>
       <table class="data-table">
         <thead>
@@ -253,19 +311,67 @@
     </details>
 
     <footer class="page-foot">
-      <span>跨模块数据流共 11 条链路，横跨 12 个领域服务</span>
+      <span>跨模块数据流共 11 条链路，横跨 12 个领域服务；杆塔归属按塔号索引检索</span>
     </footer>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { buildCrossModuleDashboard, type CrossModuleDashboard } from '@/domain/cross-module'
+import {
+  createReviewTodo,
+  listEntries,
+  lookupPoleAffiliations,
+} from '@/api/local-service'
+import { indexAffiliationsByPole, type AffiliationCandidate } from '@/domain/affiliation'
 
+const route = useRoute()
 const data = ref<CrossModuleDashboard>(buildCrossModuleDashboard())
+
+// 归属检索：输入塔号后只计算该塔的候选，DOM 只渲染命中行，避免 杆塔数×区段数 的全量表格。
+const poleKeyword = ref(String(route.query.pole ?? 'FT120-T'))
+const appliedKeyword = ref(poleKeyword.value)
+const actionMessage = ref('')
+const actionOk = ref(true)
+
+const affiliationTotal = computed(() => listEntries('affiliation').total)
+const poleOptions = computed(() => [...indexAffiliationsByPole(listEntries('affiliation').items).keys()])
+
+const affiliationResult = computed(() => lookupPoleAffiliations(appliedKeyword.value))
+
+function applyPoleFilter() {
+  appliedKeyword.value = poleKeyword.value.trim()
+  actionMessage.value = ''
+}
+
+function resetPoleFilter() {
+  poleKeyword.value = ''
+  appliedKeyword.value = ''
+  actionMessage.value = ''
+}
+
+watch(poleKeyword, (value) => {
+  // 输入即筛：保证按塔号定位时首屏只出现该塔候选，匹配行停留在文档顶部区域。
+  appliedKeyword.value = value.trim()
+})
+
+function createTodo(candidate: AffiliationCandidate) {
+  const result = createReviewTodo({
+    poleId: candidate.poleId,
+    segmentId: candidate.segmentId,
+    markerId: candidate.markerId,
+  })
+  actionOk.value = result.ok
+  actionMessage.value = result.ok
+    ? `${result.message}，可到「位置复核待办」工作台办理`
+    : result.message
+}
 
 function refresh() {
   data.value = buildCrossModuleDashboard()
+  actionMessage.value = ''
 }
 
 const totalLinks = computed(() => {
@@ -330,6 +436,22 @@ onMounted(() => {
 .flow-section table {
   margin: 0;
   border-radius: 0;
+}
+.affiliation-toolbar {
+  padding: 12px 16px;
+}
+.affiliation-toolbar .filter-bar {
+  margin-bottom: 8px;
+}
+.invalid-row td {
+  background: #fdecea;
+}
+.action-message {
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+.ok-text {
+  color: #1a7f37;
 }
 .triggered-row td {
   background: #fff3cd;

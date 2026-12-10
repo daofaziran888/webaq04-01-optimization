@@ -28,6 +28,13 @@
       </span>
     </p>
 
+    <div v-if="linkedContext" class="linked-context" data-testid="linked-context">
+      <span>联动定位：杆塔 {{ linkedContext.pole || '—' }} ｜ 区段 {{ linkedContext.segment || '—' }} ｜ 标桩 {{ linkedContext.marker || '—' }}</span>
+      <RouterLink v-if="linkedContext.todoId" :to="`/review?id=${linkedContext.todoId}`" class="link">
+        返回位置复核待办
+      </RouterLink>
+    </div>
+
     <form class="filter-bar" @submit.prevent="reload">
       <label v-for="field in filterFields" :key="field" class="filter-item">
         <span>{{ field }}</span>
@@ -95,6 +102,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 
 import {
   createEntry,
@@ -106,15 +114,48 @@ import {
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
+const route = useRoute()
 const meta = moduleMeta(props.moduleKey)
+
+/**
+ * 从位置复核待办/杆塔归属面板跳转时携带的塔、区段、桩查询参数，
+ * 预填到本模块对应的筛选字段，保证两端指向同一条事实。
+ */
+function prefillFromRoute(): Record<string, string> {
+  const query = route.query
+  const pole = String(query.pole ?? '')
+  const segment = String(query.segment ?? '')
+  const marker = String(query.marker ?? '')
+  const prefilled: Record<string, string> = {}
+  if (meta.fields.includes('杆塔编号') && pole) prefilled['杆塔编号'] = pole
+  if (meta.fields.includes('区段编号') && segment) prefilled['区段编号'] = segment
+  if (meta.fields.includes('标桩编号') && marker) prefilled['标桩编号'] = marker
+  // 标识标记的筛选前 3 列不含标桩编号时，退回用位置描述承接桩号参数。
+  if (!meta.fields.includes('标桩编号') && meta.fields.includes('位置描述') && marker) {
+    prefilled['位置描述'] = marker
+  }
+  return prefilled
+}
+
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
-const filters = ref<Record<string, string>>({})
+const filters = ref<Record<string, string>>(prefillFromRoute())
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+
+const linkedContext = computed(() => {
+  const q = route.query
+  if (!q.pole && !q.segment && !q.marker) return null
+  return {
+    pole: String(q.pole ?? ''),
+    segment: String(q.segment ?? ''),
+    marker: String(q.marker ?? ''),
+    todoId: String(q.todo ?? ''),
+  }
+})
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -192,3 +233,17 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.linked-context {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  background: #e8f0fe;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+</style>

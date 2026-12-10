@@ -16,6 +16,8 @@ import * as report from './report'
 import * as archive from './archive'
 import * as stats from './stats'
 import * as handover from './handover'
+import * as affiliation from './affiliation'
+import * as review from './review'
 
 const DOMAINS = {
   segment,
@@ -36,6 +38,8 @@ const DOMAINS = {
   archive,
   stats,
   handover,
+  affiliation,
+  review,
 }
 
 export function domainFor(key: string) {
